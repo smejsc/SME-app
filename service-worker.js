@@ -17,7 +17,7 @@
    ⚠ QUAN TRỌNG: tăng SW_VERSION mỗi khi release bản mới của index.html để buộc trình duyệt bỏ cache cũ.
 */
 
-const SW_VERSION = 'v3.83.48';
+const SW_VERSION = 'v3.83.49';
 const CACHE_NAME = `seahorse-${SW_VERSION}`;
 
 // Pre-cache critical files on install
@@ -53,19 +53,32 @@ self.addEventListener('install', event => {
     try { const pc = await caches.open('seahorse-pref'); if (await pc.match('./__sea')) { if (await pc.match('./__go')) _go = true; else throw new Error('SEA_HOLD'); } } catch (e) { if (e && e.message === 'SEA_HOLD') throw new Error('[SW] Máy tàu — chờ bấm Cập nhật ngay, giữ bản đang dùng'); }
     /* v3.83.46: tải index.html có NGẮT KHI TREO — 30 giây không nhận thêm dữ liệu → huỷ, báo lỗi (trình duyệt bỏ bản cài, giữ bản cũ; Thử lại tải mới từ đầu).
        Báo tiến độ (MB đã nhận) cho trang đang mở. */
-    const _ac = new AbortController(); let _stall = null; const _arm = () => { clearTimeout(_stall); _stall = setTimeout(() => _ac.abort(), 30000); };
+    /* v3.83.49 (Sếp 16/12 "vẫn lỗi — mạng treo giữa chừng"): tải index.html theo 2 bước, ngắt khi treo 90 giây (trước 30 giây).
+       ① './index.html' thường (cache:'no-cache') — máy chủ GitHub/CDN trả bản sẵn ở điểm gần → nhanh; trình duyệt vẫn hỏi lại máy chủ nên không lấy bản cũ của máy.
+       ② Bản ① chưa đúng số phiên bản (CDN chưa kịp có bản mới) → tải lại './index.html?_sw=…' (cache:'reload', về thẳng máy chủ gốc) như trước.
+       Báo tiến độ / lỗi kèm số MB đã nhận. */
+    const STALL = 90000;
     const _tell = async (m) => { try { (await self.clients.matchAll({includeUncontrolled:true})).forEach(c => c.postMessage(m)); } catch (e) {} };
-    _arm();
-    let res;
-    try { res = await fetch(new Request('./index.html?_sw=' + Date.now(), {cache:'reload', signal:_ac.signal})); } catch (e) { clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, err:'stall'}); throw new Error('[SW] index.html không phản hồi / treo — giữ bản cũ'); }
-    if (!res || !res.ok) { clearTimeout(_stall); throw new Error('[SW] index.html HTTP ' + (res && res.status)); }
+    let got = 0;
+    const _load = async (url, mode) => {
+      const ac = new AbortController(); let st = null; const arm = () => { clearTimeout(st); st = setTimeout(() => ac.abort(), STALL); };
+      got = 0; arm();
+      let res;
+      try { res = await fetch(new Request(url, {cache:mode, signal:ac.signal})); } catch (e) { clearTimeout(st); throw new Error('stall'); }
+      if (!res || !res.ok) { clearTimeout(st); throw new Error('http ' + (res && res.status)); }
+      try {
+        const rd = res.body.getReader(); const parts = []; let lastT = 0;
+        while (true) { arm(); const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const n = Date.now(); if (n - lastT > 700) { lastT = n; _tell({type:'swdl', v:SW_VERSION, got}); } }
+        clearTimeout(st); _tell({type:'swdl', v:SW_VERSION, got, done:true});
+        const all = new Uint8Array(got); let o = 0; parts.forEach(p => { all.set(p, o); o += p.length; }); return new TextDecoder('utf-8').decode(all);
+      } catch (e) { clearTimeout(st); throw new Error('stall'); }
+    };
     let txt = '';
-    try {
-      const rd = res.body.getReader(); const parts = []; let got = 0, lastT = 0;
-      while (true) { _arm(); const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const n = Date.now(); if (n - lastT > 700) { lastT = n; _tell({type:'swdl', v:SW_VERSION, got}); } }
-      clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, got, done:true});
-      const all = new Uint8Array(got); let o = 0; parts.forEach(p => { all.set(p, o); o += p.length; }); txt = new TextDecoder('utf-8').decode(all);
-    } catch (e) { clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, err:'stall'}); throw new Error('[SW] tải index.html bị ngắt / treo — giữ bản cũ'); }
+    try { txt = await _load('./index.html', 'no-cache'); } catch (e) { txt = ''; }
+    if (txt.length < 500000 || txt.indexOf(WANT) < 0) {
+      try { txt = await _load('./index.html?_sw=' + Date.now(), 'reload'); }
+      catch (e) { _tell({type:'swdl', v:SW_VERSION, err: String(e.message).indexOf('http') === 0 ? 'http' : 'stall', got}); throw new Error('[SW] tải index.html lỗi (' + e.message + ') — giữ bản cũ'); }
+    }
     if (txt.length < 500000 || txt.indexOf(WANT) < 0) throw new Error('[SW] index.html chưa đủ / sai phiên bản (' + txt.length + ' ký tự) — giữ bản cũ');
     const cache = await caches.open(CACHE_NAME);
     const hdr = {headers:{'Content-Type':'text/html; charset=utf-8'}};
