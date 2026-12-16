@@ -17,7 +17,7 @@
    ⚠ QUAN TRỌNG: tăng SW_VERSION mỗi khi release bản mới của index.html để buộc trình duyệt bỏ cache cũ.
 */
 
-const SW_VERSION = 'v3.83.45';
+const SW_VERSION = 'v3.83.47';
 const CACHE_NAME = `seahorse-${SW_VERSION}`;
 
 // Pre-cache critical files on install
@@ -51,14 +51,29 @@ self.addEventListener('install', event => {
     /* v3.83.29 CHẾ ĐỘ ĐI BIỂN: máy tàu (app đánh dấu ./__sea) không tự tải file app — chỉ khi bấm Cập nhật ngay (./__go). Bỏ cài → giữ bản cũ. */
     let _go = false;
     try { const pc = await caches.open('seahorse-pref'); if (await pc.match('./__sea')) { if (await pc.match('./__go')) _go = true; else throw new Error('SEA_HOLD'); } } catch (e) { if (e && e.message === 'SEA_HOLD') throw new Error('[SW] Máy tàu — chờ bấm Cập nhật ngay, giữ bản đang dùng'); }
-    const res = await fetch(new Request('./index.html?_sw=' + Date.now(), {cache:'reload'}));
-    if (!res || !res.ok) throw new Error('[SW] index.html HTTP ' + (res && res.status));
-    const txt = await res.clone().text();
+    /* v3.83.46: tải index.html có NGẮT KHI TREO — 30 giây không nhận thêm dữ liệu → huỷ, báo lỗi (trình duyệt bỏ bản cài, giữ bản cũ; Thử lại tải mới từ đầu).
+       Báo tiến độ (MB đã nhận) cho trang đang mở. */
+    const _ac = new AbortController(); let _stall = null; const _arm = () => { clearTimeout(_stall); _stall = setTimeout(() => _ac.abort(), 30000); };
+    const _tell = async (m) => { try { (await self.clients.matchAll({includeUncontrolled:true})).forEach(c => c.postMessage(m)); } catch (e) {} };
+    _arm();
+    let res;
+    try { res = await fetch(new Request('./index.html?_sw=' + Date.now(), {cache:'reload', signal:_ac.signal})); } catch (e) { clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, err:'stall'}); throw new Error('[SW] index.html không phản hồi / treo — giữ bản cũ'); }
+    if (!res || !res.ok) { clearTimeout(_stall); throw new Error('[SW] index.html HTTP ' + (res && res.status)); }
+    let txt = '';
+    try {
+      const rd = res.body.getReader(); const parts = []; let got = 0, lastT = 0;
+      while (true) { _arm(); const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; const n = Date.now(); if (n - lastT > 700) { lastT = n; _tell({type:'swdl', v:SW_VERSION, got}); } }
+      clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, got, done:true});
+      const all = new Uint8Array(got); let o = 0; parts.forEach(p => { all.set(p, o); o += p.length; }); txt = new TextDecoder('utf-8').decode(all);
+    } catch (e) { clearTimeout(_stall); _tell({type:'swdl', v:SW_VERSION, err:'stall'}); throw new Error('[SW] tải index.html bị ngắt / treo — giữ bản cũ'); }
     if (txt.length < 500000 || txt.indexOf(WANT) < 0) throw new Error('[SW] index.html chưa đủ / sai phiên bản (' + txt.length + ' ký tự) — giữ bản cũ');
     const cache = await caches.open(CACHE_NAME);
     const hdr = {headers:{'Content-Type':'text/html; charset=utf-8'}};
-    await cache.put('./index.html', new Response(txt, hdr));
-    await cache.put('./', new Response(txt, hdr));
+    /* v3.83.47: bỏ bản sao thứ 2 của index.html (mục './') — mỗi bản giữ 1 bản ~21 MB thay vì 2; dọn mục './' ở bộ nhớ đệm bản cũ trước khi ghi
+       (điện thoại giới hạn dung lượng bộ nhớ đệm → ghi 2×21 MB bản mới + 2×21 MB bản cũ có thể vượt hạn mức → cài lỗi). Mở app vẫn lấy './index.html'. */
+    try { for (const k of await caches.keys()) { if (k.startsWith('seahorse-v') && k !== CACHE_NAME) { const oc = await caches.open(k); await oc.delete('./'); } } } catch (e) {}
+    try { await cache.put('./index.html', new Response(txt, hdr)); }
+    catch (e) { _tell({type:'swdl', v:SW_VERSION, err:'quota'}); throw new Error('[SW] bộ nhớ máy không đủ chỗ ghi bản mới — giữ bản cũ'); }
     await Promise.all(PRECACHE_URLS.filter(u => u !== './' && u !== './index.html').map(async url => {
       try { const r = await fetch(url); if (r && r.ok) { await cache.put(url, r); return; } } catch (e) {}
       try { const old = await caches.match(url); if (old) await cache.put(url, old.clone()); } catch (e) {}
@@ -109,7 +124,8 @@ self.addEventListener('fetch', event => {
     //   = phục vụ bản vừa cài; (b) chính SW cũng tự đọc version.json mỗi lần mở (vài trăm byte) → khác bản → tự cài SW mới,
     //   nên kể cả bản lỗi không chạy nổi code kiểm tra cập nhật, lần mở sau vẫn lên bản sửa (chống "kẹt bản lỗi" như 3.68.68–70).
     event.respondWith((async () => {
-      const cached = (await caches.match(req, {ignoreSearch:true})) || (await caches.match('./index.html', {ignoreSearch:true}));
+      let cached = null; try { const c0 = await caches.open(CACHE_NAME); cached = await c0.match('./index.html', {ignoreSearch:true}); } catch (e) {}
+      cached = cached || (await caches.match('./index.html', {ignoreSearch:true})) || (await caches.match(req, {ignoreSearch:true}));
       if (cached) { event.waitUntil(_swSelfCheck()); return cached; }
       // Chưa có bản lưu (lần cài đầu / cache bị xóa) → tải mạng, chờ tối đa 15s
       const networkUpdate = fetch(req, {cache:'no-store'}).then(res => {
