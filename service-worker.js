@@ -17,7 +17,7 @@
    ⚠ QUAN TRỌNG: tăng SW_VERSION mỗi khi release bản mới của index.html để buộc trình duyệt bỏ cache cũ.
 */
 
-const SW_VERSION = 'v3.83.07';
+const SW_VERSION = 'v3.83.29';
 const CACHE_NAME = `seahorse-${SW_VERSION}`;
 
 // Pre-cache critical files on install
@@ -48,6 +48,9 @@ self.addEventListener('install', event => {
      lần sau có mạng tự thử lại. Tài sản phụ (icon/manifest/thư viện) lỗi thì chép lại từ cache cũ. */
   const WANT = 'APP_VERSION="' + SW_VERSION.replace(/^v/, '') + '"';
   event.waitUntil((async () => {
+    /* v3.83.29 CHẾ ĐỘ ĐI BIỂN: máy tàu (app đánh dấu ./__sea) không tự tải file app — chỉ khi bấm Cập nhật ngay (./__go). Bỏ cài → giữ bản cũ. */
+    let _go = false;
+    try { const pc = await caches.open('seahorse-pref'); if (await pc.match('./__sea')) { if (await pc.match('./__go')) _go = true; else throw new Error('SEA_HOLD'); } } catch (e) { if (e && e.message === 'SEA_HOLD') throw new Error('[SW] Máy tàu — chờ bấm Cập nhật ngay, giữ bản đang dùng'); }
     const res = await fetch(new Request('./index.html?_sw=' + Date.now(), {cache:'reload'}));
     if (!res || !res.ok) throw new Error('[SW] index.html HTTP ' + (res && res.status));
     const txt = await res.clone().text();
@@ -61,6 +64,7 @@ self.addEventListener('install', event => {
       try { const old = await caches.match(url); if (old) await cache.put(url, old.clone()); } catch (e) {}
     }));
     console.log('[SW] Đã tải đủ bản', SW_VERSION, '(' + txt.length + ' ký tự)');
+    if (_go) { try { const pc = await caches.open('seahorse-pref'); await pc.delete('./__go'); } catch (e) {} }
     await self.skipWaiting();
   })());
 });
@@ -69,7 +73,7 @@ self.addEventListener('activate', event => {
   console.log('[SW] Activate', SW_VERSION);
   event.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k.startsWith('seahorse-') && k !== CACHE_NAME)
+      Promise.all(keys.filter(k => k.startsWith('seahorse-') && k !== CACHE_NAME && k !== 'seahorse-pref')
         .map(k => { console.log('[SW] Delete old cache', k); return caches.delete(k); })
       )
     ).then(() => self.clients.claim())
