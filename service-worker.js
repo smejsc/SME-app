@@ -17,8 +17,9 @@
    ⚠ QUAN TRỌNG: tăng SW_VERSION mỗi khi release bản mới của index.html để buộc trình duyệt bỏ cache cũ.
 */
 
-const SW_VERSION = 'v3.84.23';
+const SW_VERSION = 'v3.84.25';
 const CACHE_NAME = `seahorse-${SW_VERSION}`;
+const INDEX_SHA = '1ab99ef6ae5ce13bc92391644657c1eeeef4ff286bf32bc5780ec43d0b90b9da'; /* v3.84.24: mã băm của index.html bản này — tải phần chênh ghép xong phải khớp */
 
 // Pre-cache critical files on install
 const PRECACHE_URLS = [
@@ -30,6 +31,21 @@ const PRECACHE_URLS = [
   './login-bg.jpg',
   './lib/xlsx-js-style.min.js'   // v3.10.09 Phase A: self-host thư viện style (cache để dùng offline)
 ];
+
+async function _sha(t) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(x => x.toString(16).padStart(2, '0')).join(''); }
+/* ops: số chẵn-lẻ [vị trí, độ dài] = chép từ bản cũ · chuỗi = phần mới */
+async function _patch(load) {
+  const vs = (await caches.keys()).filter(k => /^seahorse-v\d/.test(k) && k !== CACHE_NAME);
+  for (const k of vs.reverse()) {
+    const r = await (await caches.open(k)).match('./index.html'); if (!r) continue;
+    const old = await r.text(); let P = null;
+    try { P = JSON.parse(await load('./upd-' + k.replace('seahorse-v', '') + '.json', 'no-cache')); } catch (e) { continue; }
+    if (!P || P.to !== INDEX_SHA || P.n !== old.length) continue;
+    const out = []; for (const o of P.ops) out.push(typeof o === 'string' ? o : old.substr(o[0], o[1]));
+    const t = out.join(''); if (await _sha(t) === INDEX_SHA) return t;
+  }
+  return '';
+}
 
 self.addEventListener('install', event => {
   console.log('[SW] Install', SW_VERSION);
@@ -74,12 +90,21 @@ self.addEventListener('install', event => {
       } catch (e) { clearTimeout(st); throw new Error('stall'); }
     };
     let txt = '';
-    try { txt = await _load('./index.html', 'no-cache'); } catch (e) { txt = ''; }
-    if (txt.length < 500000 || txt.indexOf(WANT) < 0) {
+    /* v3.84.24 (Sếp duyệt 23/12 08:16) CHỈ TẢI PHẦN CHÊNH: máy đang có bản cũ → tải file nhỏ upd-<bản cũ>.json rồi ghép với index.html đã lưu.
+       Ghép xong phải đúng mã băm INDEX_SHA; sai / thiếu file / lỗi bất kỳ → tải nguyên file như trước. Không đụng bản cũ cho tới khi có đủ bản mới. */
+    /* lần ghép trước bị ngắt giữa chừng (máy yếu, thiếu bộ nhớ) → lần này tải nguyên file */
+    let pref = null, cut = false; try { pref = await caches.open('seahorse-pref'); cut = !!(await pref.match('./__ghep')); if (!cut) await pref.put('./__ghep', new Response('1')); } catch (e) {}
+    if (!cut) try { txt = await _patch(_load); } catch (e) { console.log('[SW] không ghép được phần chênh →', e && e.message); txt = ''; }
+    try { if (pref) await pref.delete('./__ghep'); } catch (e) {}
+    const viaPatch = !!txt;
+    if (!txt) try { txt = await _load('./index.html', 'no-cache'); } catch (e) { txt = ''; }
+    /* v3.84.24: file tải bị cắt mà vẫn báo xong → phải đúng mã băm, hoặc ít nhất có đủ phần cuối file */
+    const _full = t => t.length >= 500000 && t.indexOf(WANT) >= 0 && /<\/html>\s*$/.test(t.slice(-200));
+    if (!viaPatch && (!_full(txt) || await _sha(txt) !== INDEX_SHA)) {
       try { txt = await _load('./index.html?_sw=' + Date.now(), 'reload'); }
       catch (e) { _tell({type:'swdl', v:SW_VERSION, err: String(e.message).indexOf('http') === 0 ? 'http' : 'stall', got}); throw new Error('[SW] tải index.html lỗi (' + e.message + ') — giữ bản cũ'); }
     }
-    if (txt.length < 500000 || txt.indexOf(WANT) < 0) throw new Error('[SW] index.html chưa đủ / sai phiên bản (' + txt.length + ' ký tự) — giữ bản cũ');
+    if (!_full(txt)) throw new Error('[SW] index.html chưa đủ / sai phiên bản (' + txt.length + ' ký tự) — giữ bản cũ');
     const cache = await caches.open(CACHE_NAME);
     const hdr = {headers:{'Content-Type':'text/html; charset=utf-8'}};
     /* v3.83.47: bỏ bản sao thứ 2 của index.html (mục './') — mỗi bản giữ 1 bản ~21 MB thay vì 2; dọn mục './' ở bộ nhớ đệm bản cũ trước khi ghi
@@ -91,7 +116,7 @@ self.addEventListener('install', event => {
       try { const r = await fetch(url); if (r && r.ok) { await cache.put(url, r); return; } } catch (e) {}
       try { const old = await caches.match(url); if (old) await cache.put(url, old.clone()); } catch (e) {}
     }));
-    console.log('[SW] Đã tải đủ bản', SW_VERSION, '(' + txt.length + ' ký tự)');
+    console.log('[SW] Đã tải đủ bản', SW_VERSION, viaPatch ? 'bằng phần chênh' : 'nguyên file', '(' + txt.length + ' ký tự)');
     if (_go) { try { const pc = await caches.open('seahorse-pref'); await pc.delete('./__go'); } catch (e) {} }
     await self.skipWaiting();
   })());
