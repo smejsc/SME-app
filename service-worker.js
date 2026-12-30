@@ -17,9 +17,9 @@
    ⚠ QUAN TRỌNG: tăng SW_VERSION mỗi khi release bản mới của index.html để buộc trình duyệt bỏ cache cũ.
 */
 
-const SW_VERSION = 'v3.84.79';
+const SW_VERSION = 'v3.84.88';
 const CACHE_NAME = `seahorse-${SW_VERSION}`;
-const INDEX_SHA = 'a3943ce56fc579e7043c3eefb0d3361a6bb0adf96f4d213dd9efa0354c735fd3'; /* v3.84.24: mã băm của index.html bản này — tải phần chênh ghép xong phải khớp */
+const INDEX_SHA = 'd19ecd8138b4cbfdcc3fda91bd03233867c0ac6f311aefa664232ffa50d6ca7f'; /* v3.84.24: mã băm của index.html bản này — tải phần chênh ghép xong phải khớp */
 
 // Pre-cache critical files on install
 const PRECACHE_URLS = [
